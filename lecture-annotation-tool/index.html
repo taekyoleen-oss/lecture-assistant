@@ -878,6 +878,7 @@
     [data-theme="dark"] #download-pdf-btn:hover { color: #84CC16; }
     /* 위험 액션 — clear-btn과 같은 빨강 hover. 고빈도 버튼(PREV/NEXT·전체보기)과
        오클릭 거리를 두려고 바 끝으로 밀고 gap(16px)에 여백을 더 준다. */
+    body.pos-saving, body.pos-saving * { cursor: progress !important; }
     #save-pos-btn:hover   { background: rgba(245,158,11,0.10); color: #b45309; border-color: #f59e0b; }
     [data-theme="dark"] #save-pos-btn:hover { color: #fbbf24; }
     #bottom-bar > * { white-space: nowrap; }   /* 좁은 화면에서 라벨이 두 줄로 꺾이지 않게 */
@@ -3153,7 +3154,7 @@ function closeDeck(keepToast = false) {
 //   저장에 실패해도 닫되 안내 토스트는 남긴다(closeDeck(true)).
 async function saveAndClose() {
   if (!state.pdf) return;
-  if (Drive.busy) { showToast('드라이브 작업이 끝난 뒤 다시 시도하세요.', true); return; }
+  if (Drive.busy) { Drive.busyToast(); return; }
   const local = HAS_FSA && !!state.handles;
   const drive = DRIVE_ON && !!state.driveFileIds;
   if (!local && !drive) {
@@ -3172,7 +3173,7 @@ async function saveAndClose() {
 //   (바뀐 것이 없으면 바로 닫는다). 위치를 남기려면 💾 위치 저장 후 닫기.
 $('close-pdf-btn') .addEventListener('click', async () => {
   if (!state.pdf) return;
-  if (Drive.busy) { showToast('드라이브 작업이 끝난 뒤 다시 시도하세요.', true); return; }
+  if (Drive.busy) { Drive.busyToast(); return; }
   const annotated = Object.values(state.strokes).filter(a => a && a.length).length;
   const moved = (HAS_FSA && !!state.handles || DRIVE_ON && !!state.driveFileIds) && !(await RecentFiles.samePageSaved());
   if (annotated || moved || Drive.pendingSave) {
@@ -3931,6 +3932,14 @@ const RecentFiles = {
   async _save(local, mode) {
     const label = await this.askLabel();
     if (label === null) return;                    // 취소 → 저장하지 않는다
+    // 저장하는 동안 모래시계 커서 + 📌 버튼에 "저장 중" — 다른 버튼이 왜 막혔는지 보이게
+    const btn = $('save-pos-btn'), txt = btn.textContent;
+    document.body.classList.add('pos-saving'); btn.textContent = '⏳ 저장 중…';
+    Drive.busyStep = '위치 저장';
+    try { await this._saveRun(local, mode, label); }
+    finally { document.body.classList.remove('pos-saving'); btn.textContent = txt; }
+  },
+  async _saveRun(local, mode, label) {
     const page  = state.currentPage;
     const docs  = state.docs.slice();
     if (local && !(await this.saveLocal(label, page))) {
@@ -4067,7 +4076,7 @@ const RecentFiles = {
 
   // ☁ 올리기 — 드라이브에 없는 강의를 이 PC 파일로 올린다(덱을 열지 않는다)
   uploadRow(row) {
-    if (Drive.busy) { showToast('드라이브 작업이 끝난 뒤 다시 시도하세요.', true); return; }
+    if (Drive.busy) { Drive.busyToast(); return; }
     if (!Drive.isConnected()) { showToast(MSG_NO_DRIVE, true, 5000); return; }   // 연결 없이는 올리지 않는다
     Drive.ensure(() => Drive.exclusive(() => Drive.uploadRow(row)),
                  hint => showToast('드라이브에 올리지 못했습니다 — 드라이브에 로그인해야 올릴 수 있습니다.'
@@ -4331,7 +4340,7 @@ const RecentFiles = {
   _upButton(row) {
     const base = '이 PC의 최신 파일로 드라이브 업데이트';
     const up = this._actButton('⬆', base, '', () => {
-      if (Drive.busy) { showToast('드라이브 작업이 끝난 뒤 다시 시도하세요.', true); return; }
+      if (Drive.busy) { Drive.busyToast(); return; }
       if (!Drive.isConnected()) { showToast(MSG_NO_DRIVE, true, 5000); return; }   // 연결 없이는 갱신하지 않는다
       Drive.ensure(() => Drive.exclusive(() => Drive.updateFromLocal(row)),
                    hint => showToast('드라이브를 업데이트하지 못했습니다 — 드라이브에 로그인해야 올릴 수 있습니다.'
@@ -4451,7 +4460,8 @@ const Drive = {
   // 진행 중 클릭 안내 — 무엇이 몇 초째 붙잡고 있는지 함께 보여 준다(원인 파악용)
   busyToast() {
     const sec = Math.round((Date.now() - (this.busyAt || Date.now())) / 1000);
-    showToast(`이전 작업(${this.busyStep || '드라이브 작업'}, ${sec}초째)이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.`, true, 6000);
+    showToast(`${this.busyStep || '드라이브 작업'} 중입니다(${sec}초째) — 끝나면 다시 눌러 주세요.`
+              + (sec >= 30 ? ' 계속 끝나지 않으면 페이지를 새로고침(F5)하세요.' : ''), true, 4000);
   },
 
   // 연결(토큰)이 유효하면 바로 fn, 아니면 로그인 팝업 → 성공 시 fn, 끝나지 못하면 onFail(hint).
@@ -4888,13 +4898,11 @@ const Drive = {
       files = await Promise.all(pairs.map(p => p.h.getFile()));
       // folderMeta 캐시를 쓰지 않는다 — 다른 PC가 방금 올린 새 버전을 덮어쓰지 않으려면 지금 값을 봐야 한다.
       // 파일이 없거나 휴지통이면 'skip' → 호출부의 기존 안내 경로로 넘긴다.
-      for (const id of ids) {
-        let m;
-        try { m = await this._json('GET', `${DRIVE_API}/files/${encodeURIComponent(id)}?fields=size,modifiedTime,trashed`); }
-        catch (e) { if (e.status === 404) return skip; throw e; }
-        if (m.trashed) return skip;
-        meta.set(id, { size: Number(m.size) || 0, modified: Date.parse(m.modifiedTime) || 0 });
-      }
+      const ms = await Promise.all(ids.map(id =>
+        this._json('GET', `${DRIVE_API}/files/${encodeURIComponent(id)}?fields=size,modifiedTime,trashed`)
+          .catch(e => { if (e.status === 404) return null; throw e; })));
+      if (ms.some(m => !m || m.trashed)) return skip;
+      ids.forEach((id, i) => meta.set(id, { size: Number(ms[i].size) || 0, modified: Date.parse(ms[i].modifiedTime) || 0 }));
     } catch (err) {
       if (err.quiet) throw err;
       console.warn('drive: syncFiles check failed', err);
