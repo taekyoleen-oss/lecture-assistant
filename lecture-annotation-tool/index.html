@@ -4052,14 +4052,16 @@ const RecentFiles = {
   // 💻 이 PC로 열기 — 못 열면(파일 없음·권한 거부) 같은 강의가 드라이브에 있을 때 폴백.
   // 더블클릭·연타로 덱이 두 번 열리지 않게 전 과정을 한 번에 하나만(Drive.exclusive).
   async openLocal(row) {
-    if (Drive.busy || !row.local) return;
+    if (!row.local) return;
+    if (Drive.busy) { showToast('이전 작업이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.', true, 5000); return; }
     if (!(await Drive.exclusive(() => this._openLocal(row)))) return;
     if (row.drive) this.openDrive(row);
   },
 
   // ☁ 드라이브에서 열기 — 만료 시 재연결 팝업을 위해 클릭 핸들러에서 동기 호출
   openDrive(row) {
-    if (Drive.busy || !row.drive) return;
+    if (!row.drive) return;
+    if (Drive.busy) { showToast('이전 작업이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.', true, 5000); return; }
     Drive.ensure(() => Drive.exclusive(() => Drive.open(row)));
   },
 
@@ -4087,7 +4089,11 @@ const RecentFiles = {
           return false;
         }
       }
-      const got = await Promise.all(entry.handles.map(h => h.getFile()));
+      Drive._progress('파일 여는 중…');   // 클릭 직후 바로 반응 — 읽기가 길어도 "아무 반응 없음"이 되지 않게
+      const got = await Promise.race([
+        Promise.all(entry.handles.map(h => h.getFile())),
+        new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), 20000)),
+      ]);
       // 항목의 이름·순서로 연다. 파일 이름이 항목에 그대로 있으면 이름으로 짝짓고(핸들 순서가 어긋난
       // 옛 항목 보정), "다른 이름으로 저장"한 항목처럼 이름이 다르면 같은 자리끼리 짝짓는다.
       const byName = entry.names.every(n => got.some(f => f.name === n));
@@ -4108,6 +4114,11 @@ const RecentFiles = {
         }
       }
     } catch (e) {
+      loadingOverlay.classList.remove('visible');
+      if (e.name === 'TimeoutError') {
+        showToast('파일을 20초 안에 읽지 못했습니다 — OneDrive 등 클라우드 폴더의 파일이면 이 PC에 내려받은 뒤 다시 여세요.', true, 7000);
+        return false;
+      }
       if (e.name === 'NotFoundError') {
         if (row.drive) {                 // 로컬 사본은 사라졌지만 드라이브에 있다
           showToast('이 PC에서 파일을 찾을 수 없어 드라이브에서 엽니다.');
