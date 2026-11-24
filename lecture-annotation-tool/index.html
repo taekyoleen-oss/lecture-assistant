@@ -4053,7 +4053,7 @@ const RecentFiles = {
   // 더블클릭·연타로 덱이 두 번 열리지 않게 전 과정을 한 번에 하나만(Drive.exclusive).
   async openLocal(row) {
     if (!row.local) return;
-    if (Drive.busy) { showToast('이전 작업이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.', true, 5000); return; }
+    if (Drive.busy) { Drive.busyToast(); return; }
     if (!(await Drive.exclusive(() => this._openLocal(row)))) return;
     if (row.drive) this.openDrive(row);
   },
@@ -4061,7 +4061,7 @@ const RecentFiles = {
   // ☁ 드라이브에서 열기 — 만료 시 재연결 팝업을 위해 클릭 핸들러에서 동기 호출
   openDrive(row) {
     if (!row.drive) return;
-    if (Drive.busy) { showToast('이전 작업이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.', true, 5000); return; }
+    if (Drive.busy) { Drive.busyToast(); return; }
     Drive.ensure(() => Drive.exclusive(() => Drive.open(row)));
   },
 
@@ -4078,22 +4078,29 @@ const RecentFiles = {
   async _openLocal(row) {
     const entry = row.local;
     try {
-      // 권한 요청은 클릭 제스처가 살아있는 동안 먼저 처리한다
+      // 권한 요청은 클릭 제스처가 살아있는 동안 먼저 처리한다.
+      // 크롬 권한 창은 F11 전체화면 등에서 안 보일 수 있고, 그러면 답이 오지 않아 작업이 영원히 남는다 → 시간 제한
+      const limit = (pr, ms, name) => Promise.race([pr, new Promise((_, rej) =>
+        setTimeout(() => rej(Object.assign(new Error(name), { name })), ms))]);
       for (const h of entry.handles) {
         if (!h.queryPermission) continue;
-        let p = await h.queryPermission({ mode: 'read' });
-        if (p !== 'granted') p = await h.requestPermission({ mode: 'read' });
+        Drive.busyStep = '파일 접근 권한 확인';
+        let p = await limit(h.queryPermission({ mode: 'read' }), 5000, 'PermTimeout');
         if (p !== 'granted') {
+          Drive._progress('크롬의 파일 접근 허용 창에서 「허용」을 눌러 주세요…');
+          p = await limit(h.requestPermission({ mode: 'read' }), 30000, 'PermTimeout');
+        }
+        if (p !== 'granted') {
+          loadingOverlay.classList.remove('visible');
           if (row.drive) { showToast('파일 접근 권한이 없어 드라이브에서 엽니다.'); return true; }
           showToast('파일 접근 권한이 거부되었습니다.', true);
           return false;
         }
       }
       Drive._progress('파일 여는 중…');   // 클릭 직후 바로 반응 — 읽기가 길어도 "아무 반응 없음"이 되지 않게
-      const got = await Promise.race([
-        Promise.all(entry.handles.map(h => h.getFile())),
-        new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { name: 'TimeoutError' })), 20000)),
-      ]);
+      Drive.busyStep = '파일 읽기';
+      const got = await limit(Promise.all(entry.handles.map(h => h.getFile())), 20000, 'TimeoutError');
+      Drive.busyStep = '슬라이드 불러오기';
       // 항목의 이름·순서로 연다. 파일 이름이 항목에 그대로 있으면 이름으로 짝짓고(핸들 순서가 어긋난
       // 옛 항목 보정), "다른 이름으로 저장"한 항목처럼 이름이 다르면 같은 자리끼리 짝짓는다.
       const byName = entry.names.every(n => got.some(f => f.name === n));
@@ -4115,6 +4122,10 @@ const RecentFiles = {
       }
     } catch (e) {
       loadingOverlay.classList.remove('visible');
+      if (e.name === 'PermTimeout') {
+        showToast('파일 접근 허용 창에 답이 없어 멈췄습니다 — F11 전체화면이면 F11로 빠져나온 뒤 다시 눌러 「허용」을 선택하세요.', true, 8000);
+        return false;
+      }
       if (e.name === 'TimeoutError') {
         showToast('파일을 20초 안에 읽지 못했습니다 — OneDrive 등 클라우드 폴더의 파일이면 이 PC에 내려받은 뒤 다시 여세요.', true, 7000);
         return false;
@@ -4434,8 +4445,13 @@ const Drive = {
   // 한 번에 하나만 — 진행 중이면 무시(더블클릭으로 덱이 두 번 열리거나 중복 업로드되는 것을 막는다)
   async exclusive(fn) {
     if (this.busy) return;
-    this.busy = true;
+    this.busy = true; this.busyAt = Date.now(); this.busyStep = '';
     try { return await fn(); } finally { this.busy = false; }
+  },
+  // 진행 중 클릭 안내 — 무엇이 몇 초째 붙잡고 있는지 함께 보여 준다(원인 파악용)
+  busyToast() {
+    const sec = Math.round((Date.now() - (this.busyAt || Date.now())) / 1000);
+    showToast(`이전 작업(${this.busyStep || '드라이브 작업'}, ${sec}초째)이 아직 진행 중입니다 — 끝나지 않으면 페이지를 새로고침(F5)하세요.`, true, 6000);
   },
 
   // 연결(토큰)이 유효하면 바로 fn, 아니면 로그인 팝업 → 성공 시 fn, 끝나지 못하면 onFail(hint).
