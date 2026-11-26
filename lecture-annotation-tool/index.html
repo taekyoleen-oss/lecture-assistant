@@ -3149,6 +3149,8 @@ function closeDeck(keepToast = false) {
   // 버튼으로 닫았으면 쌓아 둔 기록 칸을 되돌린다(뒤로가기로 닫은 경우엔 이미 빠져 있다)
   if (history.state && history.state.lat === 'deck') history.back();
   RecentFiles.render();   // 방금 닫은 파일이 목록 맨 위 → 1클릭 재열기
+  // 닫을 때 드라이브와 저장 위치를 맞춘다 — 저장 완료(_q 큐) 뒤에 돌도록 refresh(syncPos)를 건다
+  if (DRIVE_ON && Drive.ready() && Drive.lib) Drive._q.then(() => Drive.refresh(), () => Drive.refresh());
 }
 // 💾 위치 저장 후 닫기 — 이름을 묻지 않고 현재 위치를 저장(드라이브 연동이면 파일 자동 교체 포함)한 뒤 닫는다.
 //   저장에 실패해도 닫되 안내 토스트는 남긴다(closeDeck(true)).
@@ -4350,7 +4352,7 @@ const RecentFiles = {
     up.hidden = true;   // 판정 전에는 숨긴다(양쪽이 같은 내용이면 끝까지 안 보인다)
     row.recheck = async () => {
       const s = await Drive.updateState(row);
-      up.hidden = s.state === 'none' || s.state === 'same';
+      up.hidden = s.state !== 'newer-local';   // 비교 못 함(권한 전)·같음·드라이브가 최신이면 숨김
       up.classList.toggle('on', s.state === 'newer-local');
       up.title = (s.state === 'newer-local' ? '이 PC 파일이 더 최신입니다 — 눌러서 드라이브 업데이트' : base)
                + (s.tip ? `\n${s.tip}` : '');
@@ -4502,11 +4504,10 @@ const Drive = {
     try {
       const me = await this._json('GET', `${DRIVE_API}/about?fields=user(emailAddress)`);
       const email = (me.user && me.user.emailAddress) || '';
-      if (email !== this._email || !this.lib) {   // 첫 연결·401 뒤·다른 계정 → 목록 다시 읽기
-        this._email = email;
-        this.lib = null;
-        await this.refresh();
-      }
+      // 연결될 때마다 목록을 다시 읽고 저장 위치를 이 PC와 맞춘다(refresh → syncPos, 최신 time 쪽으로)
+      this._email = email;
+      this.lib = null;
+      await this.refresh();
     } catch (e) {
       if (e.quiet) { if (fail) fail(''); return; }
       console.warn('drive:', e);
